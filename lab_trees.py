@@ -25,8 +25,7 @@ import pandas as pd
 from sklearn.calibration import CalibrationDisplay
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score,
-                             classification_report, recall_score)
+from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score, precision_score, f1_score, classification_report, recall_score)
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, plot_tree
@@ -204,7 +203,56 @@ def compute_pr_auc(model, X_test, y_test):
 
     return average_precision_score(y_test, y_prob)
 
+def threshold_sweep_metrics(model, X_test, y_test):
+    thresholds = np.arange(0.10, 0.91, 0.05)
 
+    results = []
+
+    y_prob = model.predict_proba(X_test)[:, 1]
+
+    for threshold in thresholds:
+        y_pred = (y_prob >= threshold).astype(int)
+
+        precision = precision_score(y_test, y_pred, zero_division=0)
+        recall = recall_score(y_test, y_pred, zero_division=0)
+        f1 = f1_score(y_test, y_pred, zero_division=0)
+
+        results.append({
+            "threshold": threshold,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1
+        })
+
+    return pd.DataFrame(results)
+
+def plot_threshold_sweep(results_df, output_path):
+    plt.figure(figsize=(8, 6))
+
+    plt.plot(results_df["threshold"], results_df["precision"], label="Precision")
+    plt.plot(results_df["threshold"], results_df["recall"], label="Recall")
+    plt.plot(results_df["threshold"], results_df["f1"], label="F1")
+
+    plt.xlabel("Threshold")
+    plt.ylabel("Score")
+    plt.title("Threshold Sweep for Balanced Random Forest")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
+
+def find_best_f1_threshold(results_df):
+    best_row = results_df.loc[results_df["f1"].idxmax()]
+    return best_row
+
+def find_threshold_for_target_recall(results_df, target_recall=0.80):
+    valid_rows = results_df[results_df["recall"] >= target_recall]
+
+    if valid_rows.empty:
+        return None
+
+    return valid_rows.iloc[0]
 
 def plot_pr_curves(rf_default, rf_balanced, X_test, y_test, output_path):
     """Plot PR curves for both RF models on the same axes and save as PNG.
@@ -301,9 +349,13 @@ def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test_raw,
         "true_label": int(y_test.iloc[max_idx])
     }
 
+def count_predicted_positives_at_threshold(model, X_test, threshold):
+    y_prob = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
+    return int(y_pred.sum())
 
 def main():
-    """Orchestrate all 7 lab tasks. Run with: python lab_trees.py"""
+    """Orchestrate all lab tasks. Run with: python lab_trees.py"""
     os.makedirs("results", exist_ok=True)
 
     # Task 1: Load + split
@@ -311,6 +363,7 @@ def main():
     if not result:
         print("load_and_split not implemented. Exiting.")
         return
+
     X_train, X_test, y_train, y_test = result
     print(f"Train: {len(X_train)}  Test: {len(X_test)}  Churn rate: {y_train.mean():.2%}")
 
@@ -319,12 +372,18 @@ def main():
     if dt is not None:
         print(f"\n--- Decision Tree (max_depth=5) ---")
         print(classification_report(y_test, dt.predict(X_test), zero_division=0))
+
         dt_pr_auc = compute_pr_auc(dt, X_test, y_test)
         print(f"DT PR-AUC (max_depth=5): {dt_pr_auc:.3f}")
-        # Plot tree (first 3 levels)
+
         plt.figure(figsize=(14, 8))
-        plot_tree(dt, feature_names=NUMERIC_FEATURES, max_depth=3,
-                  filled=True, fontsize=8)
+        plot_tree(
+            dt,
+            feature_names=NUMERIC_FEATURES,
+            max_depth=3,
+            filled=True,
+            fontsize=8
+        )
         plt.savefig("results/decision_tree.png", dpi=100, bbox_inches="tight")
         plt.close()
 
@@ -343,7 +402,7 @@ def main():
             for name, value in imp.items():
                 print(f"  {name:<22s} {value:.3f}")
 
-    # Task 4: Balanced RF + recall@0.5 comparison + PR-AUC
+    # Task 4 + 5: Balanced RF + recall@0.5 + PR-AUC + plots
     rf_bal = build_random_forest(X_train, y_train, class_weight="balanced")
     if rf is not None and rf_bal is not None:
         print(f"\n--- Random Forest default classification report ---")
@@ -351,28 +410,67 @@ def main():
 
         print(f"\n--- Random Forest balanced classification report ---")
         print(classification_report(y_test, rf_bal.predict(X_test), zero_division=0))
+
         r_def = evaluate_recall_at_threshold(rf, X_test, y_test, threshold=0.5)
         r_bal = evaluate_recall_at_threshold(rf_bal, X_test, y_test, threshold=0.5)
+
         print(f"\n--- class_weight effect at default 0.5 threshold ---")
         print(f"  RF default recall@0.5:  {r_def:.3f}")
         print(f"  RF balanced recall@0.5: {r_bal:.3f}  (ratio: {r_bal / max(r_def, 1e-9):.2f}x)")
 
         auc_def = compute_pr_auc(rf, X_test, y_test)
         auc_bal = compute_pr_auc(rf_bal, X_test, y_test)
+
         print(f"\n--- PR-AUC (threshold-independent ranking quality) ---")
         print(f"  RF default:  {auc_def:.3f}")
         print(f"  RF balanced: {auc_bal:.3f}")
         print("Note: class_weight='balanced' shifts the operating point at a fixed "
               "threshold; it does not improve the underlying ranking (PR-AUC).")
 
-        # Task 5: PR curves + calibration curves
         plot_pr_curves(rf, rf_bal, X_test, y_test, "results/pr_curves.png")
         plot_calibration_curves(rf, rf_bal, X_test, y_test, "results/calibration_curves.png")
+
+        # Tier 1: Threshold tuning
+        threshold_results = threshold_sweep_metrics(rf_bal, X_test, y_test)
+        plot_threshold_sweep(threshold_results, "results/threshold_sweep.png")
+
+        best_f1_row = find_best_f1_threshold(threshold_results)
+        target_recall_row = find_threshold_for_target_recall(
+            threshold_results,
+            target_recall=0.80
+        )
+
+        print("\n--- Tier 1: Threshold sweep ---")
+        print(threshold_results.to_string(index=False))
+
+        print(f"\nBest threshold by F1: {best_f1_row['threshold']:.2f}")
+        print(f"Precision: {best_f1_row['precision']:.3f}")
+        print(f"Recall: {best_f1_row['recall']:.3f}")
+        print(f"F1: {best_f1_row['f1']:.3f}")
+
+        best_f1_contacts = count_predicted_positives_at_threshold(
+            rf_bal, X_test, best_f1_row["threshold"]
+        )
+        print(f"Customers contacted at best F1 threshold: {best_f1_contacts}")
+
+        if target_recall_row is not None:
+            print(f"\nFirst threshold with recall >= 0.80: {target_recall_row['threshold']:.2f}")
+            print(f"Precision: {target_recall_row['precision']:.3f}")
+            print(f"Recall: {target_recall_row['recall']:.3f}")
+            print(f"F1: {target_recall_row['f1']:.3f}")
+
+            recall_target_contacts = count_predicted_positives_at_threshold(
+                rf_bal, X_test, target_recall_row["threshold"]
+            )
+            print(f"Customers contacted at recall>=0.80 threshold: {recall_target_contacts}")
+        else:
+            print("\nNo threshold achieved recall >= 0.80")
 
     # Task 6: Tree-vs-linear disagreement
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
+
     lr = build_logistic_regression(X_train_scaled, y_train)
     if rf is not None and lr is not None:
         d = find_tree_vs_linear_disagreement(
@@ -383,7 +481,6 @@ def main():
             print(f"  RF P(churn=1)={d['rf_proba']:.3f}  LR P(churn=1)={d['lr_proba']:.3f}")
             print(f"  |diff| = {d['prob_diff']:.3f}   true label = {d['true_label']}")
             print(f"  Feature values: {d['feature_values']}")
-
 
 if __name__ == "__main__":
     main()
