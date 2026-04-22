@@ -1,0 +1,14 @@
+### Tier 2 Analysis
+
+The MDI and permutation importance rankings were not exactly the same. 
+Both methods agreed that `num_support_calls` was the most important feature, 
+which suggests that the model depends strongly on support-call history when predicting churn. 
+However, some features such as `monthly_charges` and `tenure` looked more important in 
+MDI than in permutation importance, while `contract_months` became more important in permutation importance.
+
+This difference happens because MDI measures how much a feature helps split the trees during training, 
+so it can favor features that appear useful inside the tree structure. 
+Permutation importance measures how much the model’s test performance drops after shuffling a feature, 
+so it better reflects the feature’s true contribution to prediction on unseen data. 
+When the two methods disagree, it usually means that a feature looked useful for 
+tree splits during training but was less important for actual generalization.
