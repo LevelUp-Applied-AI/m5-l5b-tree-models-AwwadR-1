@@ -29,7 +29,7 @@ from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score, pr
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, plot_tree
-
+from sklearn.inspection import permutation_importance
 
 NUMERIC_FEATURES = ["tenure", "monthly_charges", "total_charges",
                     "num_support_calls", "senior_citizen",
@@ -170,6 +170,43 @@ def get_feature_importances(model, feature_names):
     pairs.sort(key=lambda x:x[1], reverse=True)
     return dict(pairs)
 
+def get_permutation_importances(model, X_test, y_test, feature_names, random_state=42):
+    result = permutation_importance(estimator=model, X=X_test, y=y_test, n_repeats=10, random_state=random_state, scoring="f1", n_jobs=1)
+    pairs = list(zip(feature_names, result.importances_mean))
+    pairs.sort(key=lambda x: x[1], reverse=True)
+
+    return dict(pairs)
+
+def build_importance_comparison_df(mdi_importances, perm_importances):
+    all_features = list(mdi_importances.keys())
+
+    df = pd.DataFrame({
+        "feature": all_features,
+        "mdi_importance": [mdi_importances[f] for f in all_features],
+        "permutation_importance": [perm_importances.get(f, 0.0) for f in all_features]
+    })
+
+    df = df.sort_values("mdi_importance", ascending=False).reset_index(drop=True)
+    
+    return df
+
+def plot_permutation_vs_mdi(comparison_df, output_path):
+    x = np.arange(len(comparison_df))
+    width = 0.35
+
+    plt.figure(figsize=(10, 6))
+
+    plt.bar(x - width / 2, comparison_df["mdi_importance"], width, label = "MDI importance")
+    plt.bar(x + width / 2, comparison_df["permutation_importance"], width, label="Permutation importance")
+
+    plt.xticks(x, comparison_df["feature"], rotation=45, ha="right")
+    plt.ylabel("Importance")
+    plt.title("MDI vs Permutation Importance")
+    plt.legend()
+    plt.tight_layout()
+
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
 
 def evaluate_recall_at_threshold(model, X_test, y_test, threshold=0.5):
     """Recall for class 1 at a specified decision threshold.
@@ -465,6 +502,17 @@ def main():
             print(f"Customers contacted at recall>=0.80 threshold: {recall_target_contacts}")
         else:
             print("\nNo threshold achieved recall >= 0.80")
+    
+    # Tier 2: Permutation importance
+        mdi_importances = get_feature_importances(rf_bal, NUMERIC_FEATURES)
+        perm_importances = get_permutation_importances(rf_bal, X_test, y_test, NUMERIC_FEATURES)
+
+        comparison_df = build_importance_comparison_df(mdi_importances, perm_importances)
+
+        print("\n--- Tier 2: MDI vs Permutation Importance ---")
+        print(comparison_df.to_string(index=False))
+
+        plot_permutation_vs_mdi(comparison_df, "results/permutation_vs_mdi.png")
 
     # Task 6: Tree-vs-linear disagreement
     scaler = StandardScaler()
