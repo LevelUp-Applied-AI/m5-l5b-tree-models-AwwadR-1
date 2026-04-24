@@ -391,6 +391,71 @@ def count_predicted_positives_at_threshold(model, X_test, threshold):
     y_pred = (y_prob >= threshold).astype(int)
     return int(y_pred.sum())
 
+def build_balanced_decision_tree(X_train, y_train, max_depth=5, random_state=42):
+    model = DecisionTreeClassifier(max_depth=max_depth, class_weight="balanced", random_state=random_state)
+    model.fit(X_train, y_train)
+    return model
+
+class CustomVotingEnsemble:
+    def __init__(self, models):
+        self.models = models
+        self.classes_ = np.array([0, 1])
+    
+    def fit(self, X=None, y=None):
+        return self
+    
+    def _get_positive_class_proba(self, model, X):
+        probs = model.predict_proba(X)
+        class_index = list(model.classes_).index(1)
+        return probs[:, class_index]
+    
+    def predict_proba(self, X_raw, X_scaled=None):
+        prob_list = []
+
+        for entry in self.models:
+            model = entry["model"]
+            input_type = entry["input_type"]
+
+            if input_type == "raw":
+                X_used = X_raw
+            elif input_type == "scaled":
+                X_used = X_scaled
+            else:
+                raise ValueError(f"Unknown input_type: {input_type}")
+            pos_probs = self._get_positive_class_proba(model, X_used)
+            prob_list.append(pos_probs)
+        
+        avg_pos_prob = np.mean(prob_list, axis=0)
+        avg_neg_prob = 1 - avg_pos_prob
+
+        return np.column_stack([avg_neg_prob, avg_pos_prob])
+    
+    def predict(self, X_raw, X_scaled=None):
+        predictions = []
+
+        for entry in self.models:
+            model = entry["model"]
+            input_type = entry["input_type"]
+
+            if input_type == "raw":
+                X_used = X_raw
+            elif input_type == "scaled":
+                X_used = X_scaled
+            else:
+                raise ValueError(f"Unknown input_type: {input_type}")
+            
+            preds = model.predict(X_used)
+            predictions.append(preds)
+        
+        predictions = np.array(predictions)
+        majority_votes = (np.sum(predictions, axis=0) >= 2).astype(int)
+        return majority_votes
+    
+def compute_ensemble_pr_auc(ensemble, X_raw, X_scaled, y_test):
+    y_prob = ensemble.predict_proba(X_raw, X_scaled)[:, 1]
+    return average_precision_score(y_test, y_prob)
+    
+
 def main():
     """Orchestrate all lab tasks. Run with: python lab_trees.py"""
     os.makedirs("results", exist_ok=True)
@@ -514,12 +579,45 @@ def main():
 
         plot_permutation_vs_mdi(comparison_df, "results/permutation_vs_mdi.png")
 
-    # Task 6: Tree-vs-linear disagreement
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
 
     lr = build_logistic_regression(X_train_scaled, y_train)
+
+    # Tier 3: Custom voting ensemble 
+    dt_bal = build_balanced_decision_tree(X_train, y_train, max_depth=5)
+
+    ensemble_models = [
+        {"name": "logistic_regression", "model": lr, "input_type": "scaled"},
+        {"name": "balanced_decision_tree", "model": dt_bal, "input_type": "raw"},
+        {"name": "balanced_random_forest", "model": rf_bal, "input_type": "raw"}
+    ]
+
+    ensemble = CustomVotingEnsemble(ensemble_models)
+    ensemble.fit()
+
+    ensemble_preds = ensemble.predict(X_test, X_test_scaled)
+    ensemble_pr_auc = compute_ensemble_pr_auc(ensemble, X_test, X_test_scaled, y_test)
+
+    lr_pr_auc = average_precision_score(y_test, lr.predict_proba(X_test_scaled)[:, list(lr.classes_).index(1)])
+
+    dt_bal_pr_auc = compute_pr_auc(dt_bal, X_test, y_test)
+    rf_bal_pr_auc = compute_pr_auc(rf_bal, X_test, y_test)
+
+    print("\n--- Tier 3: Balanced Decision Tree classification report ---")
+    print(classification_report(y_test, dt_bal.predict(X_test), zero_division=0))
+
+    print("\n--- Tier 3: Custom Voting Ensemble ---")
+    print(classification_report(y_test, ensemble_preds, zero_division=0))
+
+    print("\n--- Tier 3: PR-AUC Comparison ---")
+    print(f"Logistic Regression PR-AUC: {lr_pr_auc:.3f}")
+    print(f"Balanced Decision Tree PR-AUC: {dt_bal_pr_auc:.3f}")
+    print(f"Balanced Random Forest PR-AUC: {rf_bal_pr_auc:.3f}")
+    print(f"Custom Voting Ensemble PR-AUC: {ensemble_pr_auc:.3f}")
+
+    # Task 6: Tree-vs-linear disagreement
     if rf is not None and lr is not None:
         d = find_tree_vs_linear_disagreement(
             rf, lr, X_test, X_test_scaled, y_test, NUMERIC_FEATURES
