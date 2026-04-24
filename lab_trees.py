@@ -25,12 +25,11 @@ import pandas as pd
 from sklearn.calibration import CalibrationDisplay
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score,
-                             classification_report, recall_score)
+from sklearn.metrics import (PrecisionRecallDisplay, average_precision_score, precision_score, f1_score, classification_report, recall_score)
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, plot_tree
-
+from sklearn.inspection import permutation_importance
 
 NUMERIC_FEATURES = ["tenure", "monthly_charges", "total_charges",
                     "num_support_calls", "senior_citizen",
@@ -48,9 +47,13 @@ def load_and_split(filepath="data/telecom_churn.csv", random_state=42):
         Tuple (X_train, X_test, y_train, y_test) where X contains only
         NUMERIC_FEATURES and y is the `churned` column.
     """
-    # TODO: Load the CSV, select NUMERIC_FEATURES into X, use `churned` as y,
-    #       split with test_size=0.2 and stratify=y.
-    pass
+    df = pd.read_csv(filepath)
+    X = df[NUMERIC_FEATURES]
+    y = df["churned"]
+
+    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, stratify=y, random_state=random_state)
+    
+    return X_train, X_test, y_train, y_test
 
 
 def build_decision_tree(X_train, y_train, max_depth=5, random_state=42):
@@ -63,8 +66,9 @@ def build_decision_tree(X_train, y_train, max_depth=5, random_state=42):
     Returns:
         Fitted DecisionTreeClassifier.
     """
-    # TODO: Fit a DecisionTreeClassifier with the given max_depth and seed.
-    pass
+    model = DecisionTreeClassifier(max_depth=max_depth, random_state=random_state)
+    model.fit(X_train, y_train)
+    return model
 
 
 def compute_ece(y_true, y_prob, n_bins=10):
@@ -85,10 +89,32 @@ def compute_ece(y_true, y_prob, n_bins=10):
     Returns:
         ECE as a float in [0, 1].
     """
-    # TODO: Sort indices by y_prob ascending; use np.array_split to make
-    #       n_bins equal-size bins; for each bin compute
-    #       (bin_size / total) * abs(mean_prob - fraction_positive); sum.
-    pass
+    y_true = np.asarray(y_true)
+    y_prob = np.asarray(y_prob)
+
+    n = len(y_true)
+    order = np.argsort(y_prob)
+
+    y_true_sorted = y_true[order]
+    y_prob_sorted = y_prob[order]
+
+    bins = np.array_split(np.arange(n), n_bins)
+
+    ece = 0.0
+    for bin_index in bins:
+        if len(bin_index) == 0:
+            continue
+        bin_true = y_true_sorted[bin_index]
+        bin_prob = y_prob_sorted[bin_index]
+
+        mean_prob = np.mean(bin_prob)
+        frac_pos = np.mean(bin_true)
+        weight = len(bin_index) / n
+
+        ece += weight * abs(mean_prob - frac_pos)
+
+    return ece
+
 
 
 def compare_dt_calibration(X_train, X_test, y_train, y_test):
@@ -101,10 +127,19 @@ def compare_dt_calibration(X_train, X_test, y_train, y_test):
     Returns:
         Dict with keys 'ece_unbounded' and 'ece_depth_5' (floats in [0, 1]).
     """
-    # TODO: Fit a DecisionTreeClassifier with max_depth=None; compute ECE on
-    #       its test-set predict_proba. Fit another with max_depth=5; same.
-    #       Return both as a dict.
-    pass
+    dt_unbounded = build_decision_tree(X_train, y_train, max_depth=None)
+    dt_depth_5 = build_decision_tree(X_train, y_train, max_depth=5)
+
+    prob_unbounded = dt_unbounded.predict_proba(X_test)[:, 1]
+    prob_depth_5 = dt_depth_5.predict_proba(X_test)[:, 1]
+
+    ece_unbounded = compute_ece(y_test, prob_unbounded)
+    ece_depth_5 = compute_ece(y_test, prob_depth_5)
+
+    return {
+        "ece_unbounded": ece_unbounded,
+        "ece_depth_5": ece_depth_5
+    }
 
 
 def build_random_forest(X_train, y_train, n_estimators=100, max_depth=10,
@@ -119,16 +154,59 @@ def build_random_forest(X_train, y_train, n_estimators=100, max_depth=10,
     Returns:
         Fitted RandomForestClassifier.
     """
-    # TODO: Fit a RandomForestClassifier with the given parameters.
-    pass
+    model = RandomForestClassifier(
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        class_weight=class_weight,
+        random_state=random_state
+    )
+    model.fit(X_train, y_train)
+    return model
 
 
 def get_feature_importances(model, feature_names):
     """Return a dict of feature_name -> importance, sorted descending."""
-    # TODO: Zip feature_names with model.feature_importances_, sort by
-    #       importance descending, return as a regular dict.
-    pass
+    pairs = list(zip(feature_names, model.feature_importances_))
+    pairs.sort(key=lambda x:x[1], reverse=True)
+    return dict(pairs)
 
+def get_permutation_importances(model, X_test, y_test, feature_names, random_state=42):
+    result = permutation_importance(estimator=model, X=X_test, y=y_test, n_repeats=10, random_state=random_state, scoring="f1", n_jobs=1)
+    pairs = list(zip(feature_names, result.importances_mean))
+    pairs.sort(key=lambda x: x[1], reverse=True)
+
+    return dict(pairs)
+
+def build_importance_comparison_df(mdi_importances, perm_importances):
+    all_features = list(mdi_importances.keys())
+
+    df = pd.DataFrame({
+        "feature": all_features,
+        "mdi_importance": [mdi_importances[f] for f in all_features],
+        "permutation_importance": [perm_importances.get(f, 0.0) for f in all_features]
+    })
+
+    df = df.sort_values("mdi_importance", ascending=False).reset_index(drop=True)
+    
+    return df
+
+def plot_permutation_vs_mdi(comparison_df, output_path):
+    x = np.arange(len(comparison_df))
+    width = 0.35
+
+    plt.figure(figsize=(10, 6))
+
+    plt.bar(x - width / 2, comparison_df["mdi_importance"], width, label = "MDI importance")
+    plt.bar(x + width / 2, comparison_df["permutation_importance"], width, label="Permutation importance")
+
+    plt.xticks(x, comparison_df["feature"], rotation=45, ha="right")
+    plt.ylabel("Importance")
+    plt.title("MDI vs Permutation Importance")
+    plt.legend()
+    plt.tight_layout()
+
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
 
 def evaluate_recall_at_threshold(model, X_test, y_test, threshold=0.5):
     """Recall for class 1 at a specified decision threshold.
@@ -140,9 +218,10 @@ def evaluate_recall_at_threshold(model, X_test, y_test, threshold=0.5):
     Returns:
         Recall as a float in [0, 1].
     """
-    # TODO: Get predict_proba(X_test)[:, 1], threshold it, compute
-    #       recall_score(y_test, y_pred, zero_division=0).
-    pass
+    y_prob =  model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
+    
+    return recall_score(y_test, y_pred, zero_division=0)
 
 
 def compute_pr_auc(model, X_test, y_test):
@@ -157,9 +236,60 @@ def compute_pr_auc(model, X_test, y_test):
     Returns:
         Float in [0, 1].
     """
-    # TODO: Get predict_proba(X_test)[:, 1] and call average_precision_score.
-    pass
+    y_prob = model.predict_proba(X_test)[:, 1]
 
+    return average_precision_score(y_test, y_prob)
+
+def threshold_sweep_metrics(model, X_test, y_test):
+    thresholds = np.arange(0.10, 0.91, 0.05)
+
+    results = []
+
+    y_prob = model.predict_proba(X_test)[:, 1]
+
+    for threshold in thresholds:
+        y_pred = (y_prob >= threshold).astype(int)
+
+        precision = precision_score(y_test, y_pred, zero_division=0)
+        recall = recall_score(y_test, y_pred, zero_division=0)
+        f1 = f1_score(y_test, y_pred, zero_division=0)
+
+        results.append({
+            "threshold": threshold,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1
+        })
+
+    return pd.DataFrame(results)
+
+def plot_threshold_sweep(results_df, output_path):
+    plt.figure(figsize=(8, 6))
+
+    plt.plot(results_df["threshold"], results_df["precision"], label="Precision")
+    plt.plot(results_df["threshold"], results_df["recall"], label="Recall")
+    plt.plot(results_df["threshold"], results_df["f1"], label="F1")
+
+    plt.xlabel("Threshold")
+    plt.ylabel("Score")
+    plt.title("Threshold Sweep for Balanced Random Forest")
+    plt.legend()
+    plt.grid(True, alpha=0.3)
+
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
+
+def find_best_f1_threshold(results_df):
+    best_row = results_df.loc[results_df["f1"].idxmax()]
+    return best_row
+
+def find_threshold_for_target_recall(results_df, target_recall=0.80):
+    valid_rows = results_df[results_df["recall"] >= target_recall]
+
+    if valid_rows.empty:
+        return None
+
+    return valid_rows.iloc[0]
 
 def plot_pr_curves(rf_default, rf_balanced, X_test, y_test, output_path):
     """Plot PR curves for both RF models on the same axes and save as PNG.
@@ -167,18 +297,28 @@ def plot_pr_curves(rf_default, rf_balanced, X_test, y_test, output_path):
     Args:
         output_path: Destination path (e.g., 'results/pr_curves.png').
     """
-    # TODO: Create a matplotlib figure. Use PrecisionRecallDisplay.from_estimator
-    #       for each model on the same axes. Title the plot. Save to
-    #       output_path with plt.savefig. Close the figure.
-    pass
+    plt.figure(figsize=(8, 6))
+    ax = plt.gca()
+
+    PrecisionRecallDisplay.from_estimator(rf_default, X_test, y_test, ax=ax, name="RF default")
+    PrecisionRecallDisplay.from_estimator(rf_balanced, X_test, y_test, ax=ax, name="RF balanced")
+
+    plt.title("Precision-Recall Curves")
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
 
 
 def plot_calibration_curves(rf_default, rf_balanced, X_test, y_test, output_path):
     """Plot calibration curves for both RF models and save as PNG."""
-    # TODO: Create a figure. Use CalibrationDisplay.from_estimator for each
-    #       model on the same axes. Save to output_path. Close the figure.
-    pass
+    plt.figure(figsize=(8, 6))
+    ax = plt.gca()
 
+    CalibrationDisplay.from_estimator(rf_default, X_test, y_test, n_bins=10, ax=ax, name="RF default")
+    CalibrationDisplay.from_estimator(rf_balanced, X_test, y_test, n_bins=10, ax=ax, name="RF balanced")
+
+    plt.title("Calibration Curves")
+    plt.savefig(output_path, dpi=100, bbox_inches="tight")
+    plt.close()
 
 def build_logistic_regression(X_train_scaled, y_train, random_state=42):
     """Train a LogisticRegression baseline on scaled features.
@@ -191,8 +331,9 @@ def build_logistic_regression(X_train_scaled, y_train, random_state=42):
     Returns:
         Fitted LogisticRegression(max_iter=1000).
     """
-    # TODO: Fit a LogisticRegression(max_iter=1000, random_state=random_state).
-    pass
+    model = LogisticRegression(max_iter=1000, random_state=random_state)
+    model.fit(X_train_scaled, y_train)
+    return model
 
 
 def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test_raw,
@@ -225,15 +366,98 @@ def find_tree_vs_linear_disagreement(rf_model, lr_model, X_test_raw,
           - prob_diff (float): |rf_proba - lr_proba|
           - true_label (int): 0 or 1
     """
-    # TODO: Compute predict_proba(:, 1) for both models on their respective
-    #       X_test inputs. Take absolute difference. Find the sample index
-    #       with the MAXIMUM difference (must be >= min_diff). Return the
-    #       dict with all six fields populated.
-    pass
+    rf_probs = rf_model.predict_proba(X_test_raw)[:, 1]
+    lr_probs = lr_model.predict_proba(X_test_scaled)[:, 1]
 
+    diffs = np.abs(rf_probs - lr_probs)
+    max_idx = np.argmax(diffs)
+    max_diff = diffs[max_idx]
+
+    if max_diff < min_diff:
+        return None
+    
+
+    return {
+        "sample_idx": int(X_test_raw.index[max_idx]),
+        "feature_values": X_test_raw.iloc[max_idx].to_dict(),
+        "rf_proba": float(rf_probs[max_idx]),
+        "lr_proba": float(lr_probs[max_idx]),
+        "prob_diff": float(max_diff),
+        "true_label": int(y_test.iloc[max_idx])
+    }
+
+def count_predicted_positives_at_threshold(model, X_test, threshold):
+    y_prob = model.predict_proba(X_test)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
+    return int(y_pred.sum())
+
+def build_balanced_decision_tree(X_train, y_train, max_depth=5, random_state=42):
+    model = DecisionTreeClassifier(max_depth=max_depth, class_weight="balanced", random_state=random_state)
+    model.fit(X_train, y_train)
+    return model
+
+class CustomVotingEnsemble:
+    def __init__(self, models):
+        self.models = models
+        self.classes_ = np.array([0, 1])
+    
+    def fit(self, X=None, y=None):
+        return self
+    
+    def _get_positive_class_proba(self, model, X):
+        probs = model.predict_proba(X)
+        class_index = list(model.classes_).index(1)
+        return probs[:, class_index]
+    
+    def predict_proba(self, X_raw, X_scaled=None):
+        prob_list = []
+
+        for entry in self.models:
+            model = entry["model"]
+            input_type = entry["input_type"]
+
+            if input_type == "raw":
+                X_used = X_raw
+            elif input_type == "scaled":
+                X_used = X_scaled
+            else:
+                raise ValueError(f"Unknown input_type: {input_type}")
+            pos_probs = self._get_positive_class_proba(model, X_used)
+            prob_list.append(pos_probs)
+        
+        avg_pos_prob = np.mean(prob_list, axis=0)
+        avg_neg_prob = 1 - avg_pos_prob
+
+        return np.column_stack([avg_neg_prob, avg_pos_prob])
+    
+    def predict(self, X_raw, X_scaled=None):
+        predictions = []
+
+        for entry in self.models:
+            model = entry["model"]
+            input_type = entry["input_type"]
+
+            if input_type == "raw":
+                X_used = X_raw
+            elif input_type == "scaled":
+                X_used = X_scaled
+            else:
+                raise ValueError(f"Unknown input_type: {input_type}")
+            
+            preds = model.predict(X_used)
+            predictions.append(preds)
+        
+        predictions = np.array(predictions)
+        majority_votes = (np.sum(predictions, axis=0) >= 2).astype(int)
+        return majority_votes
+    
+def compute_ensemble_pr_auc(ensemble, X_raw, X_scaled, y_test):
+    y_prob = ensemble.predict_proba(X_raw, X_scaled)[:, 1]
+    return average_precision_score(y_test, y_prob)
+    
 
 def main():
-    """Orchestrate all 7 lab tasks. Run with: python lab_trees.py"""
+    """Orchestrate all lab tasks. Run with: python lab_trees.py"""
     os.makedirs("results", exist_ok=True)
 
     # Task 1: Load + split
@@ -241,6 +465,7 @@ def main():
     if not result:
         print("load_and_split not implemented. Exiting.")
         return
+
     X_train, X_test, y_train, y_test = result
     print(f"Train: {len(X_train)}  Test: {len(X_test)}  Churn rate: {y_train.mean():.2%}")
 
@@ -249,10 +474,18 @@ def main():
     if dt is not None:
         print(f"\n--- Decision Tree (max_depth=5) ---")
         print(classification_report(y_test, dt.predict(X_test), zero_division=0))
-        # Plot tree (first 3 levels)
+
+        dt_pr_auc = compute_pr_auc(dt, X_test, y_test)
+        print(f"DT PR-AUC (max_depth=5): {dt_pr_auc:.3f}")
+
         plt.figure(figsize=(14, 8))
-        plot_tree(dt, feature_names=NUMERIC_FEATURES, max_depth=3,
-                  filled=True, fontsize=8)
+        plot_tree(
+            dt,
+            feature_names=NUMERIC_FEATURES,
+            max_depth=3,
+            filled=True,
+            fontsize=8
+        )
         plt.savefig("results/decision_tree.png", dpi=100, bbox_inches="tight")
         plt.close()
 
@@ -271,32 +504,120 @@ def main():
             for name, value in imp.items():
                 print(f"  {name:<22s} {value:.3f}")
 
-    # Task 4: Balanced RF + recall@0.5 comparison + PR-AUC
+    # Task 4 + 5: Balanced RF + recall@0.5 + PR-AUC + plots
     rf_bal = build_random_forest(X_train, y_train, class_weight="balanced")
     if rf is not None and rf_bal is not None:
+        print(f"\n--- Random Forest default classification report ---")
+        print(classification_report(y_test, rf.predict(X_test), zero_division=0))
+
+        print(f"\n--- Random Forest balanced classification report ---")
+        print(classification_report(y_test, rf_bal.predict(X_test), zero_division=0))
+
         r_def = evaluate_recall_at_threshold(rf, X_test, y_test, threshold=0.5)
         r_bal = evaluate_recall_at_threshold(rf_bal, X_test, y_test, threshold=0.5)
+
         print(f"\n--- class_weight effect at default 0.5 threshold ---")
         print(f"  RF default recall@0.5:  {r_def:.3f}")
         print(f"  RF balanced recall@0.5: {r_bal:.3f}  (ratio: {r_bal / max(r_def, 1e-9):.2f}x)")
 
         auc_def = compute_pr_auc(rf, X_test, y_test)
         auc_bal = compute_pr_auc(rf_bal, X_test, y_test)
+
         print(f"\n--- PR-AUC (threshold-independent ranking quality) ---")
         print(f"  RF default:  {auc_def:.3f}")
         print(f"  RF balanced: {auc_bal:.3f}")
         print("Note: class_weight='balanced' shifts the operating point at a fixed "
               "threshold; it does not improve the underlying ranking (PR-AUC).")
 
-        # Task 5: PR curves + calibration curves
         plot_pr_curves(rf, rf_bal, X_test, y_test, "results/pr_curves.png")
         plot_calibration_curves(rf, rf_bal, X_test, y_test, "results/calibration_curves.png")
 
-    # Task 6: Tree-vs-linear disagreement
+        # Tier 1: Threshold tuning
+        threshold_results = threshold_sweep_metrics(rf_bal, X_test, y_test)
+        plot_threshold_sweep(threshold_results, "results/threshold_sweep.png")
+
+        best_f1_row = find_best_f1_threshold(threshold_results)
+        target_recall_row = find_threshold_for_target_recall(
+            threshold_results,
+            target_recall=0.80
+        )
+
+        print("\n--- Tier 1: Threshold sweep ---")
+        print(threshold_results.to_string(index=False))
+
+        print(f"\nBest threshold by F1: {best_f1_row['threshold']:.2f}")
+        print(f"Precision: {best_f1_row['precision']:.3f}")
+        print(f"Recall: {best_f1_row['recall']:.3f}")
+        print(f"F1: {best_f1_row['f1']:.3f}")
+
+        best_f1_contacts = count_predicted_positives_at_threshold(
+            rf_bal, X_test, best_f1_row["threshold"]
+        )
+        print(f"Customers contacted at best F1 threshold: {best_f1_contacts}")
+
+        if target_recall_row is not None:
+            print(f"\nFirst threshold with recall >= 0.80: {target_recall_row['threshold']:.2f}")
+            print(f"Precision: {target_recall_row['precision']:.3f}")
+            print(f"Recall: {target_recall_row['recall']:.3f}")
+            print(f"F1: {target_recall_row['f1']:.3f}")
+
+            recall_target_contacts = count_predicted_positives_at_threshold(
+                rf_bal, X_test, target_recall_row["threshold"]
+            )
+            print(f"Customers contacted at recall>=0.80 threshold: {recall_target_contacts}")
+        else:
+            print("\nNo threshold achieved recall >= 0.80")
+    
+    # Tier 2: Permutation importance
+        mdi_importances = get_feature_importances(rf_bal, NUMERIC_FEATURES)
+        perm_importances = get_permutation_importances(rf_bal, X_test, y_test, NUMERIC_FEATURES)
+
+        comparison_df = build_importance_comparison_df(mdi_importances, perm_importances)
+
+        print("\n--- Tier 2: MDI vs Permutation Importance ---")
+        print(comparison_df.to_string(index=False))
+
+        plot_permutation_vs_mdi(comparison_df, "results/permutation_vs_mdi.png")
+
     scaler = StandardScaler()
     X_train_scaled = scaler.fit_transform(X_train)
     X_test_scaled = scaler.transform(X_test)
+
     lr = build_logistic_regression(X_train_scaled, y_train)
+
+    # Tier 3: Custom voting ensemble 
+    dt_bal = build_balanced_decision_tree(X_train, y_train, max_depth=5)
+
+    ensemble_models = [
+        {"name": "logistic_regression", "model": lr, "input_type": "scaled"},
+        {"name": "balanced_decision_tree", "model": dt_bal, "input_type": "raw"},
+        {"name": "balanced_random_forest", "model": rf_bal, "input_type": "raw"}
+    ]
+
+    ensemble = CustomVotingEnsemble(ensemble_models)
+    ensemble.fit()
+
+    ensemble_preds = ensemble.predict(X_test, X_test_scaled)
+    ensemble_pr_auc = compute_ensemble_pr_auc(ensemble, X_test, X_test_scaled, y_test)
+
+    lr_pr_auc = average_precision_score(y_test, lr.predict_proba(X_test_scaled)[:, list(lr.classes_).index(1)])
+
+    dt_bal_pr_auc = compute_pr_auc(dt_bal, X_test, y_test)
+    rf_bal_pr_auc = compute_pr_auc(rf_bal, X_test, y_test)
+
+    print("\n--- Tier 3: Balanced Decision Tree classification report ---")
+    print(classification_report(y_test, dt_bal.predict(X_test), zero_division=0))
+
+    print("\n--- Tier 3: Custom Voting Ensemble ---")
+    print(classification_report(y_test, ensemble_preds, zero_division=0))
+
+    print("\n--- Tier 3: PR-AUC Comparison ---")
+    print(f"Logistic Regression PR-AUC: {lr_pr_auc:.3f}")
+    print(f"Balanced Decision Tree PR-AUC: {dt_bal_pr_auc:.3f}")
+    print(f"Balanced Random Forest PR-AUC: {rf_bal_pr_auc:.3f}")
+    print(f"Custom Voting Ensemble PR-AUC: {ensemble_pr_auc:.3f}")
+
+    # Task 6: Tree-vs-linear disagreement
     if rf is not None and lr is not None:
         d = find_tree_vs_linear_disagreement(
             rf, lr, X_test, X_test_scaled, y_test, NUMERIC_FEATURES
@@ -306,7 +627,6 @@ def main():
             print(f"  RF P(churn=1)={d['rf_proba']:.3f}  LR P(churn=1)={d['lr_proba']:.3f}")
             print(f"  |diff| = {d['prob_diff']:.3f}   true label = {d['true_label']}")
             print(f"  Feature values: {d['feature_values']}")
-
 
 if __name__ == "__main__":
     main()

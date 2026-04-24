@@ -1,0 +1,29 @@
+### Tier 2 Analysis
+
+The MDI and permutation importance rankings were not exactly the same. 
+Both methods agreed that `num_support_calls` was the most important feature, 
+which suggests that the model depends strongly on support-call history when predicting churn. 
+However, some features such as `monthly_charges` and `tenure` looked more important in 
+MDI than in permutation importance, while `contract_months` became more important in permutation importance.
+
+This difference happens because MDI measures how much a feature helps split the trees during training, 
+so it can favor features that appear useful inside the tree structure. 
+Permutation importance measures how much the model’s test performance drops after shuffling a feature, 
+so it better reflects the feature’s true contribution to prediction on unseen data. 
+When the two methods disagree, it usually means that a feature looked useful for 
+tree splits during training but was less important for actual generalization.
+
+### Tier 3 Analysis
+
+The custom voting ensemble achieved the best PR-AUC among all compared models. 
+Logistic Regression had a PR-AUC of 0.392, the balanced Decision Tree had 0.403, 
+and the balanced Random Forest had 0.419, while the custom ensemble reached 0.448. 
+This means the ensemble outperformed the best individual model on threshold-independent ranking quality.
+
+This likely happened because the three models captured different patterns in the data. 
+Logistic Regression models more linear relationships, the Decision Tree captures threshold-based rules, 
+and the Random Forest captures more stable nonlinear interactions. 
+When individual models make different kinds of errors, 
+combining them through voting and probability averaging can improve overall performance. 
+I would expect an ensemble to help most when the models are diverse and complementary, 
+not when they all make very similar predictions.
